@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { Download, Monitor, RefreshCw, RotateCw, Smartphone } from 'lucide-react';
+import { Download, Laptop, Monitor, RefreshCw, RotateCw, Smartphone } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type AppInfo } from '../lib/api';
 import { fmtBytes } from '../lib/format';
-import { windowsApp, type ShellBridge } from '../lib/windows';
+import { desktopApp, type DesktopApp, type ShellBridge } from '../lib/windows';
 
 interface ShellStatus {
   type?: string;
@@ -13,12 +13,12 @@ interface ShellStatus {
   message?: string;
 }
 
-/** Settings → Updates: the Windows app's own update controls, and the downloads for the apps that update themselves. */
+/** Settings → Updates: the Windows or Mac app's own update controls, and the downloads for the apps that update themselves. */
 export function AppUpdates() {
-  const win = windowsApp();
+  const app = desktopApp();
   return (
     <div className="space-y-5">
-      {win && <WindowsUpdates version={win.version} bridge={win.bridge} />}
+      {app && <DesktopUpdates app={app} />}
       <Downloads />
     </div>
   );
@@ -39,7 +39,8 @@ function Card({ icon, title, subtitle, children }: { icon: ReactNode; title: str
   );
 }
 
-function WindowsUpdates({ version, bridge }: { version: string; bridge: ShellBridge | null }) {
+function DesktopUpdates({ app }: { app: DesktopApp }) {
+  const { version, bridge } = app;
   const [status, setStatus] = useState<ShellStatus>({ state: 'idle' });
 
   useEffect(() => {
@@ -76,7 +77,11 @@ function WindowsUpdates({ version, bridge }: { version: string; bridge: ShellBri
             : `Version ${version}`;
 
   return (
-    <Card icon={<Monitor className="h-7 w-7" />} title="Tuno for Windows" subtitle={subtitle}>
+    <Card
+      icon={app.platform === 'mac' ? <Laptop className="h-7 w-7" /> : <Monitor className="h-7 w-7" />}
+      title={app.platform === 'mac' ? 'Tuno for Mac' : 'Tuno for Windows'}
+      subtitle={subtitle}
+    >
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="text-sm text-muted">
           {ready
@@ -123,6 +128,7 @@ export function Switch({ value, onChange, label, disabled }: { value: boolean; o
 
 function Downloads() {
   const windows = useQuery({ queryKey: ['app-latest', 'windows'], queryFn: () => api.appLatest('windows'), staleTime: 5 * 60_000 });
+  const mac = useQuery({ queryKey: ['app-latest', 'mac'], queryFn: () => api.appLatest('mac'), staleTime: 5 * 60_000 });
   const android = useQuery({ queryKey: ['app-latest', 'android'], queryFn: () => api.appLatest('android'), staleTime: 5 * 60_000 });
   return (
     <div className="space-y-5">
@@ -136,6 +142,14 @@ function Downloads() {
         loading={windows.isLoading}
         href="/api/app/download/windows"
         file="Tuno.exe"
+      />
+      <DownloadCard
+        icon={<Laptop className="h-7 w-7" />}
+        title="Tuno for Mac"
+        info={mac.data}
+        loading={mac.isLoading}
+        href="/api/app/download/mac"
+        file="Tuno-mac.zip"
       />
       <DownloadCard
         icon={<Smartphone className="h-7 w-7" />}

@@ -2,13 +2,21 @@
 // It adds what a browser tab can't: its own Dock icon and menu bar, a remembered window, music that keeps playing
 // when the window is closed, a "can't reach your server" page that reconnects by itself, and your Discord status.
 mod objc;
+mod updater;
 
-use std::{cell::RefCell, ffi::c_void, path::PathBuf};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    path::PathBuf,
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
 
 use objc::{class, is_kind, new_object, ns_string, ns_url, rect, responds, send, to_string, url_string, Id, NSSize, Sel, BOOL_ENC, NIL};
 
 use crate::{
-    common::{normalize_server, parse_message, same_site, Incoming, PageMessage, Settings, DEFAULT_SERVER},
+    common::{normalize_server, parse_message, same_site, Incoming, PageMessage, Settings, Version, DEFAULT_SERVER},
     discord::Discord,
     pages,
 };
@@ -31,7 +39,28 @@ struct State {
     /// The Tuno page's address, once there is one.
     server: Option<String>,
     discord: Discord,
+    update: Update,
 }
+
+/// What the self-updater is doing (see updater.rs and Settings → Updates).
+struct Update {
+    checking: bool,
+    /// A downloaded, verified version waiting to be installed.
+    pending: Option<Version>,
+    next_check: Instant,
+    /// The page says music is playing; the update waits until it has been quiet for a minute.
+    playing: bool,
+    idle_secs: u32,
+}
+
+/// A finished check, handed from the worker thread to the main thread's timer.
+struct Done {
+    result: updater::CheckResult,
+    from_web: bool,
+    manual: bool,
+}
+
+static DONE: Mutex<Option<Done>> = Mutex::new(None);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -55,7 +84,15 @@ pub fn run() {
         let delegate = register_delegate();
         let app: Id = send(class("NSApplication"), "sharedApplication", ());
         STATE.with(|s| {
-            *s.borrow_mut() = Some(State { app, window: NIL, web: NIL, delegate, server: None, discord: Discord::new() })
+            *s.borrow_mut() = Some(State {
+                app,
+                window: NIL,
+                web: NIL,
+                delegate,
+                server: None,
+                discord: Discord::new(),
+                update: Update { checking: false, pending: updater::pending_version(), next_check: Instant::now() + Duration::from_secs(10), playing: false, idle_secs: 0 },
+            })
         });
         send::<()>(app, "setActivationPolicy:", (0isize,)); // a regular app with a Dock icon
         send::<()>(app, "setDelegate:", (delegate,));
@@ -67,6 +104,7 @@ pub fn run() {
 
 fn did_finish_launching() {
     unsafe {
+        updater::clean_up_old_version();
         build_menu();
         let web = create_web_view();
         let window = create_window(web);
@@ -81,6 +119,9 @@ fn did_finish_launching() {
                 Settings::set("server", Some(&s));
             }
         }
+        // Once a second: collects a finished update check, starts the next one, and installs when it's quiet.
+        let delegate = with(|s| s.delegate).unwrap_or(NIL);
+        send::<Id>(class("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", (1.0f64, delegate, objc::sel("tunoTick:"), NIL, true));
         match Settings::server() {
             Some(s) => {
                 with(|st| st.server = Some(s));
@@ -248,9 +289,19 @@ fn on_page_message(body: Id) {
                 if !m.on {
                     with(|s| s.discord.clear());
                 }
-                post_status();
+                post_status(current_state(), None, "");
             }
-            "get-status" => post_status(),
+            "get-status" => post_status(current_state(), None, ""),
+            "check-update" => start_update_check(false, true),
+            "install-update" => {
+                if with(|s| s.update.pending.is_some()).unwrap_or(false) {
+                    restart_into_update();
+                }
+            }
+            "set-auto" => {
+                Settings::set("autoUpdate", Some(if m.on { "1" } else { "0" }));
+                post_status(current_state(), None, "");
+            }
             "setup" => setup(&m),
             "setup-cancel" => {
                 if server().is_some() {
@@ -280,6 +331,7 @@ fn setup(m: &PageMessage) {
 
 fn now_playing(m: &PageMessage) {
     with(|s| {
+        s.update.playing = m.playing;
         if Settings::discord() && m.playing && !m.title.is_empty() {
             s.discord.show(&m.title, &m.artist, m.position, m.duration);
         } else {
@@ -288,11 +340,148 @@ fn now_playing(m: &PageMessage) {
     });
 }
 
-/// Tells the page the app's settings (Settings → This Mac reads the Discord switch from it).
-fn post_status() {
-    let json = serde_json::json!({ "type": "update-status", "state": "idle", "auto": false, "local": false, "discord": Settings::discord() });
+/// Tells the page what the updater is doing (Settings → Updates) and the app's switches (Settings → This Mac).
+fn post_status(state: &str, found: Option<Version>, message: &str) {
+    let version = found.or(with(|s| s.update.pending).flatten()).map(|v| v.to_string());
+    let json = serde_json::json!({
+        "type": "update-status",
+        "state": state,
+        "auto": auto_update(),
+        "version": version,
+        "message": message,
+        "local": false,
+        "discord": Settings::discord(),
+    });
     let js = format!("window.dispatchEvent(new CustomEvent('tuno-message',{{detail:{json}}}))");
     unsafe { send::<()>(web(), "evaluateJavaScript:completionHandler:", (ns_string(&js), NIL)) }
+}
+
+// ---- updates ----
+
+fn auto_update() -> bool {
+    Settings::get("autoUpdate").as_deref() != Some("0")
+}
+
+fn current_state() -> &'static str {
+    match with(|s| (s.update.checking, s.update.pending.is_some())) {
+        Some((true, _)) => "checking",
+        Some((false, true)) => "ready",
+        _ => "idle",
+    }
+}
+
+/// A message box. True if the first button was pressed.
+fn alert(text: &str, buttons: &[&str]) -> bool {
+    unsafe {
+        let app = with(|s| s.app).unwrap_or(NIL);
+        send::<()>(app, "activateIgnoringOtherApps:", (true,));
+        let a = new_object("NSAlert");
+        send::<()>(a, "setMessageText:", (ns_string(text),));
+        for b in buttons {
+            send::<Id>(a, "addButtonWithTitle:", (ns_string(b),));
+        }
+        send::<isize>(a, "runModal", ()) == ALERT_FIRST_BUTTON
+    }
+}
+
+/// Checks for a newer Tuno. From the page's Updates section the answer goes back to the page; from the menu it's a message box.
+fn start_update_check(manual: bool, from_web: bool) {
+    if with(|s| s.update.checking).unwrap_or(false) {
+        if from_web {
+            post_status(current_state(), None, "Already checking.");
+        }
+        return;
+    }
+    let Some(target) = server() else {
+        if from_web {
+            post_status(current_state(), None, "Connect to a server first.");
+        } else if manual {
+            alert("Connect to a server first.", &["OK"]);
+        }
+        return;
+    };
+    with(|s| s.update.checking = true);
+    if from_web {
+        post_status("checking", None, "");
+    }
+    thread::spawn(move || {
+        let result = updater::check_and_download(&target);
+        if let Ok(mut done) = DONE.lock() {
+            *done = Some(Done { result, from_web, manual });
+        }
+    });
+}
+
+fn finish_update_check(done: Done) {
+    let Done { result, from_web, manual } = done;
+    // A failed check (server asleep, VPN off) is retried in half an hour; a good one in six hours.
+    let wait = if result.answered { Duration::from_secs(6 * 3600) } else { Duration::from_secs(30 * 60) };
+    with(|s| {
+        s.update.checking = false;
+        s.update.next_check = Instant::now() + wait;
+        if let Some(v) = result.ready {
+            s.update.pending = Some(v);
+        }
+    });
+    if from_web {
+        let state = if result.ready.is_some() {
+            "ready"
+        } else if result.message.contains("latest version") {
+            "uptodate"
+        } else {
+            "error"
+        };
+        post_status(state, result.ready, &result.message);
+    } else if manual {
+        match result.ready {
+            Some(v) => {
+                if alert(&format!("Tuno {v} is ready. Restart now to install it?"), &["Restart", "Later"]) {
+                    restart_into_update();
+                }
+            }
+            None => {
+                alert(&result.message, &["OK"]);
+            }
+        }
+    }
+}
+
+fn restart_into_update() {
+    if updater::try_apply_pending() && updater::restart() {
+        let app = with(|s| s.app).unwrap_or(NIL);
+        unsafe { send::<()>(app, "terminate:", (NIL,)) }
+    } else {
+        // Couldn't install (Tuno sits somewhere it can't write, or the file went bad): carry on with this version.
+        with(|s| s.update.pending = None);
+        post_status(current_state(), None, "The update couldn't be installed. Move Tuno to your Applications folder and try again.");
+    }
+}
+
+/// Once a second.
+fn on_tick() {
+    let finished = DONE.lock().ok().and_then(|mut d| d.take());
+    if let Some(done) = finished {
+        finish_update_check(done);
+    }
+    let due = with(|s| !s.update.checking && Instant::now() >= s.update.next_check).unwrap_or(false);
+    if due && auto_update() {
+        start_update_check(false, false);
+    }
+    // An update installs without interrupting music: once nothing has played for a minute, restart into it.
+    if auto_update() {
+        let install = with(|s| {
+            if s.update.pending.is_none() {
+                return false;
+            }
+            s.update.idle_secs = if s.update.playing { 0 } else { s.update.idle_secs + 1 };
+            s.update.idle_secs >= 60
+        })
+        .unwrap_or(false);
+        if install {
+            with(|s| s.update.idle_secs = 0);
+            restart_into_update();
+        }
+    }
 }
 
 // ---- downloads ----
@@ -320,6 +509,7 @@ unsafe fn build_menu() {
 
     let app_menu = submenu(bar, "Tuno");
     item(app_menu, "About Tuno", "orderFrontStandardAboutPanel:", "", 0, false);
+    item(app_menu, "Check for Updates…", "tunoCheckUpdates:", "", 0, true);
     separator(app_menu);
     item(app_menu, "Settings…", "tunoSettings:", ",", 0, true);
     item(app_menu, "Change Server…", "tunoChangeServer:", "", 0, true);
@@ -426,6 +616,12 @@ extern "C" fn menu_change_server(_: Id, _: Sel, _: Id) {
 }
 extern "C" fn menu_settings(_: Id, _: Sel, _: Id) {
     open_settings();
+}
+extern "C" fn menu_check_updates(_: Id, _: Sel, _: Id) {
+    start_update_check(true, false);
+}
+extern "C" fn tick(_: Id, _: Sel, _: Id) {
+    on_tick();
 }
 extern "C" fn menu_show_window(_: Id, _: Sel, _: Id) {
     if let Some(w) = with(|s| s.window) {
@@ -572,6 +768,8 @@ unsafe fn register_delegate() -> Id {
         ("tunoChangeServer:", menu_change_server as *const c_void, v_obj),
         ("tunoSettings:", menu_settings as *const c_void, v_obj),
         ("tunoShowWindow:", menu_show_window as *const c_void, v_obj),
+        ("tunoCheckUpdates:", menu_check_updates as *const c_void, v_obj),
+        ("tunoTick:", tick as *const c_void, v_obj),
         ("userContentController:didReceiveScriptMessage:", script_message as *const c_void, "v@:@@"),
         ("webView:decidePolicyForNavigationAction:decisionHandler:", decide_action as *const c_void, "v@:@@@?"),
         ("webView:decidePolicyForNavigationResponse:decisionHandler:", decide_response as *const c_void, "v@:@@@?"),

@@ -249,7 +249,7 @@ export const api = {
   saveTheme: (theme: unknown) => request('PUT', '/api/settings/theme', theme),
   saveSpotify: (clientId: string, clientSecret: string) => request('PUT', '/api/settings/spotify', { clientId, clientSecret }),
   /** The newest published build for an app (the same feed the installed apps update from). */
-  appLatest: (platform: 'windows' | 'android') => request<AppInfo>('GET', `/api/app/latest?platform=${platform}`).catch(() => null),
+  appLatest: (platform: 'windows' | 'mac' | 'android') => request<AppInfo>('GET', `/api/app/latest?platform=${platform}`).catch(() => null),
   setSpotifyDownloads: (enabled: boolean) => request<{ spotifyDownloads: boolean }>('PUT', '/api/settings/spotify-downloads', { enabled }),
   setAssistantBypass: (bypass: boolean) => request('PUT', '/api/settings/assistant', { bypass }),
 

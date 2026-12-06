@@ -16,8 +16,9 @@ What each app does is described in [`windows/README.md`](../windows/README.md) a
 | `src/win/local.rs` | The on-PC edition: starts the bundled engine, the device lock and the DPAPI-protected secret |
 | `src/win/sys.rs` | Small Win32 helpers |
 | `src/mac/mod.rs` | The Mac window, menu bar, web view, downloads and the messages to and from the page |
+| `src/mac/updater.rs` | Signed self-updates for the Mac app (curl, ditto and an ECDSA check, nothing from Apple linked) |
 | `src/mac/objc.rs` | A minimal Objective-C runtime bridge, opened at start so nothing from Apple is linked |
-| `pack/` | Joins the two Mac builds into a universal `Tuno.app` and zips it (runs on any OS) |
+| `pack/` | Joins the two Mac builds into a universal `Tuno.app` and zips it (runs on any OS); also makes the update key and signs updates |
 
 The web page finds out it's in an app from the user agent (`TunoWindows/<version>` or `TunoMac/<version>`) and talks
 to it through `chrome.webview` (Windows) or `webkit.messageHandlers.tuno` (macOS); see

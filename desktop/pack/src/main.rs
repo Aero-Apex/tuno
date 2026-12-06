@@ -9,8 +9,15 @@ use std::{fs, io::Write, path::Path};
 
 use zip::{write::SimpleFileOptions, CompressionMethod, System, ZipWriter};
 
+mod sign;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Update signing for the Mac app's self-update (see sign.rs): `new-key` and `publish`.
+    if matches!(args.first().map(String::as_str), Some("new-key" | "publish")) {
+        sign::run(&args);
+        return;
+    }
     let [version, arm64, x86_64, icon, plist, out] = &args[..] else {
         eprintln!("usage: pack <version> <arm64 build> <x86_64 build> <icon.png> <Info.plist template> <out dir>");
         std::process::exit(2);

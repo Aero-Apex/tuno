@@ -5,16 +5,21 @@ import { config } from '../config.js';
 import { badRequest, notFound } from '../http.js';
 
 /**
- * Self-update feed for the Android and Windows apps. Builds are published into <data>/updates with
+ * Self-update feed for the Android, Windows and Mac apps. Builds are published into <data>/updates with
  * scripts/publish-update.ps1: a <platform>.json manifest plus the file it names. Nothing here is account data
  * (anyone could download the same apps from a release page), so these routes skip the login check.
  *
- * The apps verify what they download: Android checks the APK's checksum and signing certificate, Windows checks the
- * checksum and an ECDSA signature made with a key that never leaves the developer's PC, so a compromised server
+ * The apps verify what they download: Android checks the APK's checksum and signing certificate, Windows and the Mac checks the
+ * checksum and an ECDSA signature made with a key that never leaves the developer's computer, so a compromised server
  * can't push code to the apps.
  */
 
-const PLATFORMS = new Set(['android', 'windows']);
+const PLATFORMS = new Set(['android', 'windows', 'mac']);
+const CONTENT_TYPES: Record<string, string> = {
+  android: 'application/vnd.android.package-archive',
+  windows: 'application/vnd.microsoft.portable-executable',
+  mac: 'application/zip',
+};
 const updatesDir = () => path.join(config.dataDir, 'updates');
 
 interface Manifest {
@@ -40,7 +45,7 @@ function readManifest(platform: string): Manifest | null {
 
 function platformOf(req: { query?: unknown; params?: unknown }): string {
   const p = String(((req.query ?? {}) as { platform?: string }).platform ?? ((req.params ?? {}) as { platform?: string }).platform ?? '');
-  if (!PLATFORMS.has(p)) throw badRequest('platform must be android or windows');
+  if (!PLATFORMS.has(p)) throw badRequest('platform must be android, windows or mac');
   return p;
 }
 
@@ -60,7 +65,7 @@ export default async function updateRoutes(app: FastifyInstance) {
     reply
       .header('cache-control', 'no-cache')
       .header('content-disposition', `attachment; filename="${m.file}"`)
-      .type(platform === 'android' ? 'application/vnd.android.package-archive' : 'application/vnd.microsoft.portable-executable');
+      .type(CONTENT_TYPES[platform]);
     return reply.sendFile(m.file, updatesDir());
   });
 }

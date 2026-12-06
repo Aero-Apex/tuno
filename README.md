@@ -127,22 +127,26 @@ computer, Windows included: run `mac/build.ps1` (or `bash mac/build.sh`). See [`
 
 Both desktop apps are one Rust program in [`desktop/`](desktop).
 
-## Automatic updates (Android and Windows)
+## Automatic updates (Android, Windows and Mac)
 
-Both apps update themselves from your own server, with no store and no GitHub needed.
+All three apps update themselves from your own server, with no store and no GitHub needed.
 
-1. Build the app (`android/gradlew assembleRelease`, or `windows/build.ps1`). Bump the version first: `versionCode` and
-   `versionName` in `android/app/build.gradle.kts`, or the number in `windows/VERSION`.
-2. Publish it: `.\scripts\publish-update.ps1 -Platform android` or `-Platform windows`. This copies the build and a small
-   manifest to `data/updates` on the server over SSH. It's live as soon as it uploads; there is nothing to restart.
+1. Build the app (`android/gradlew assembleRelease`, `windows/build.ps1` or `bash mac/build.sh`). Bump the version first: `versionCode` and
+   `versionName` in `android/app/build.gradle.kts`, or the number in `windows/VERSION` or `mac/VERSION`.
+2. Publish it: `.\scripts\publish-update.ps1 -Platform android` or `-Platform windows`, or `bash scripts/publish-mac-update.sh` for the
+   Mac. This copies the build and a small manifest to `data/updates` on the server over SSH. It's live as soon as it uploads; there is nothing to restart.
 3. Installed apps check when they open (at most every 6 hours), download the new build in the background, verify it, and install it
-   once no music is playing. Both have an "update automatically" switch and a manual "Check for updates".
+   once no music is playing. All have an "update automatically" switch and a manual "Check for updates".
 
 How updates are kept safe:
 
 - **Windows:** `Tuno.exe` only installs a build signed with your private key. Create it once with `windows/new-signing-key.ps1`; it
   stays on your PC (`%USERPROFILE%\.tuno`) and only the public half is built into the app, so a hacked server can't push code to your PC.
   Checksum, signature and the version inside the exe are all verified, and an old signed build can't be replayed as a "new" one.
+- **Mac:** the same checks, with a separate key. Create it once with
+  `cargo run --release --manifest-path desktop/pack/Cargo.toml -- new-key ~/.tuno/mac-update-signing.key mac/update-public.key`, and do it
+  before building the app you ship, because the public half (`mac/update-public.key`) is built into the app. The private key stays on your Mac.
+  Back it up: without it, installed Macs can't be updated and need a fresh download.
 - **Android:** the APK's checksum and signing certificate must match the installed app (Android enforces the same rule itself). The first
   update asks you to allow Tuno to install apps (Settings > Updates > Allow); on Android 12 and newer later updates install silently.
 

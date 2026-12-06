@@ -34,7 +34,19 @@ Or without Terminal:
   **Open Anyway** next to the message about Tuno.
 - **macOS 14 and older:** right-click Tuno in Applications, choose **Open**, then **Open** again.
 
-After the first time, Tuno opens normally. It doesn't update itself yet: install a newer zip over it.
+After the first time, Tuno opens normally.
+
+## Updates
+
+Tuno updates itself from your own server (the same feed as the Windows and Android apps). It checks when it opens and every
+few hours, downloads a newer version in the background, verifies it, and installs it once no music has played for a minute.
+**Tuno → Check for Updates…** and **Settings → Updates** check right away, and Settings has an "update automatically" switch.
+Keep Tuno in your Applications folder (or anywhere your account can write to), so it can replace itself.
+
+An update is only installed if it is signed with your private key (checksum, signature and the version inside the app are all checked), so
+a hacked server can't push code to your Mac. To publish one, raise the number in `VERSION`, build, and run `bash scripts/publish-mac-update.sh`;
+the first time you need a key, see [Automatic updates](../README.md#automatic-updates-android-windows-and-mac). The very first install is
+still manual (the download above); every update after that is automatic.
 
 ## Build
 
