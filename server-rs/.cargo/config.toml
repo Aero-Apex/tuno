@@ -1,0 +1,6 @@
+# Low-memory builds: compile one crate at a time and link with the system linker.
+[build]
+jobs = 1
+
+[net]
+retry = 5

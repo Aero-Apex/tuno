@@ -1,0 +1,12 @@
+pub mod assistant;
+pub mod genius;
+pub mod library;
+pub mod limits;
+pub mod metadata;
+pub mod queue;
+pub mod search;
+pub mod soundcloud;
+pub mod spotify;
+pub mod thumbs;
+pub mod users;
+pub mod ytdlp;
