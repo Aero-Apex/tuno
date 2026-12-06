@@ -1,0 +1,9 @@
+{
+  "name": "@tuno/web-rs",
+  "private": true,
+  "version": "1.2.1",
+  "description": "Build tooling for the Rust web app: only Tailwind, which scans the Rust sources for class names.",
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
+  }
+}

@@ -1,0 +1,11 @@
+pub mod accounts;
+pub mod home;
+pub mod assistant;
+pub mod collection;
+pub mod downloads;
+pub mod library;
+pub mod playlist;
+pub mod login;
+pub mod search;
+pub mod settings;
+pub mod storage;
