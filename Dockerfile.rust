@@ -1,0 +1,60 @@
+# Tuno with the Rust server (server-rs). Same API, same data, no Node in the running server.
+# Build with:  docker build -f Dockerfile.rust -t tuno:latest .
+# (or `docker compose -f docker-compose.rust.yml up -d --build`)
+#
+# The Rust build is kept light on purpose: one compile job at a time (see server-rs/.cargo/config.toml).
+
+# ---- Build the web app (Rust -> WebAssembly with Leptos; Node is only here for Tailwind's CSS build) ----
+FROM rust:1-slim-bookworm AS web
+RUN apt-get update && apt-get install -y --no-install-recommends binaryen && rm -rf /var/lib/apt/lists/*
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+# One compile job at a time keeps memory low. The CLI version must match the wasm-bindgen crate in web-rs/Cargo.lock.
+ENV CARGO_BUILD_JOBS=1
+RUN rustup target add wasm32-unknown-unknown \
+  && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+WORKDIR /app
+COPY web/public ./web/public
+COPY web-rs/package.json web-rs/package-lock.json ./web-rs/
+RUN cd web-rs && npm ci --no-audit --no-fund
+COPY web-rs ./web-rs
+RUN cd web-rs && ./build.sh release
+
+# ---- Compile the server ----
+FROM rust:1-slim-bookworm AS server
+WORKDIR /src
+COPY server-rs ./
+RUN cargo build --release --locked && strip target/release/tuno-server
+
+# ---- Runtime: ffmpeg + yt-dlp (+ Node only as yt-dlp's JS runtime for YouTube) ----
+FROM debian:bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg python3 python3-venv ca-certificates tzdata \
+  && rm -rf /var/lib/apt/lists/*
+# yt-dlp lives in a venv owned by the app user so "Update yt-dlp" in Settings works without root.
+RUN useradd --uid 1000 --create-home tuno \
+  && python3 -m venv /opt/ytdlp \
+  && /opt/ytdlp/bin/pip install --no-cache-dir -U pip "yt-dlp[default]" \
+  && chown -R tuno:tuno /opt/ytdlp
+# yt-dlp needs a JavaScript runtime to solve YouTube's challenges; the server itself never runs it.
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+
+COPY --from=server /src/target/release/tuno-server /usr/local/bin/tuno-server
+COPY --from=web /app/web-rs/dist /app/web/dist
+RUN mkdir -p /data /library /app/server && chown tuno:tuno /data /library
+
+ENV PORT=7070 \
+    TUNO_ROOT=/app/server \
+    TUNO_DATA=/data \
+    TUNO_LIBRARY=/library \
+    TUNO_WEB=/app/web/dist \
+    YTDLP_PYTHON=/opt/ytdlp/bin/python \
+    YTDLP_JS_RUNTIME=node
+
+USER tuno
+EXPOSE 7070
+VOLUME ["/data", "/library"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["tuno-server", "health"]
+CMD ["tuno-server"]

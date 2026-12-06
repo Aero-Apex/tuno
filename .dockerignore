@@ -8,3 +8,5 @@ server/.env
 .git
 android
 *.apk
+server-rs/target
+web-rs/target

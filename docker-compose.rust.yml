@@ -1,0 +1,36 @@
+name: tuno
+
+services:
+  tuno:
+    build:
+      context: .
+      dockerfile: Dockerfile.rust
+    image: tuno:latest
+    container_name: tuno
+    restart: unless-stopped
+    # Runs as uid 1000 so downloaded files on the host belong to your user.
+    user: "1000:1000"
+    # Reaps finished yt-dlp/ffmpeg child processes.
+    init: true
+    ports:
+      - "7070:7070"
+    # Secrets (the AI assistant's key) live in ~/tuno/tuno.env on the server, outside the app folder that each deploy replaces.
+    env_file:
+      - path: ../tuno.env
+        required: false
+    environment:
+      - TZ=Etc/UTC
+      - TUNO_CONCURRENCY=3
+    # Tuno can never take more than this from the server, however much is queued.
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+    # Docker's own log files grow forever by default.
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    volumes:
+      - ../data:/data
+      - ../library:/library
